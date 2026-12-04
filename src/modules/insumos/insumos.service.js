@@ -5,9 +5,7 @@ import { asegurarBaseInsumo, recalcularInsumo } from "../../utils/inventarioInsu
 const errorInventario = (mensaje, status = 400) => Object.assign(new Error(mensaje), { status });
 
 const numeroValido = (valor) =>
-  (typeof valor === "number" || typeof valor === "string") &&
-  String(valor).trim() !== "" &&
-  Number.isFinite(Number(valor));
+  (typeof valor === "number" || typeof valor === "string") && String(valor).trim() !== "" && Number.isFinite(Number(valor));
 
 const redondear = (valor, decimales = 4) => {
   const factor = 10 ** decimales;
@@ -35,11 +33,7 @@ const crear = async (empresasId, data) => {
   const precio = Number(data.precio_unidad ?? 0);
 
   const estadoCosto =
-    Number.isFinite(stock) &&
-    stock >= 0 &&
-    Number.isFinite(precio) &&
-    precio >= 0 &&
-    (stock === 0 || precio > 0)
+    Number.isFinite(stock) && stock >= 0 && Number.isFinite(precio) && precio >= 0 && (stock === 0 || precio > 0)
       ? "verificado"
       : "sin_costo_verificable";
 
@@ -75,10 +69,8 @@ const actualizar = async (id, empresasId, data) =>
       throw errorInventario("El inventario tiene una base histórica incompleta. Se requiere revisión.", 409);
     }
 
-    const cambiaStock =
-      data.stock_actual != null && Number(data.stock_actual) !== Number(actual.stock_actual ?? 0);
-    const cambiaCosto =
-      data.precio_unidad != null && Number(data.precio_unidad) !== Number(actual.precio_unidad ?? 0);
+    const cambiaStock = data.stock_actual != null && Number(data.stock_actual) !== Number(actual.stock_actual ?? 0);
+    const cambiaCosto = data.precio_unidad != null && Number(data.precio_unidad) !== Number(actual.precio_unidad ?? 0);
 
     if (tieneBase && (cambiaStock || cambiaCosto)) {
       throw errorInventario(
@@ -105,11 +97,7 @@ const actualizar = async (id, empresasId, data) =>
       const precio = Number(datos.precio_unidad ?? actual.precio_unidad ?? 0);
 
       datos.estado_costo =
-        Number.isFinite(stock) &&
-        stock >= 0 &&
-        Number.isFinite(precio) &&
-        precio >= 0 &&
-        (stock === 0 || precio > 0)
+        Number.isFinite(stock) && stock >= 0 && Number.isFinite(precio) && precio >= 0 && (stock === 0 || precio > 0)
           ? "verificado"
           : "sin_costo_verificable";
     }
@@ -172,8 +160,7 @@ const ajustarInventario = async (id, empresasId, usuarioId, stockReal, motivo) =
 
     if (diferencia < 0) {
       const costoPromedio = Number(insumo.precio_unidad);
-      const costoVerificable =
-        insumo.estado_costo === "verificado" || insumo.estado_costo === "historico_calculado";
+      const costoVerificable = insumo.estado_costo === "verificado" || insumo.estado_costo === "historico_calculado";
 
       if (costoVerificable && Number.isFinite(costoPromedio) && costoPromedio >= 0) {
         costoTotal = redondear(Math.abs(diferencia) * costoPromedio, 4);
@@ -320,6 +307,184 @@ const conciliarInventario = async (id, empresasId, usuarioId, stockReal, valorTo
   });
 };
 
+/**
+ * Recupera una base histórica explícita y reconstruye los movimientos
+ * posteriores al corte. No reemplaza una base histórica que ya esté completa.
+ */
+const recuperarBaseHistorica = async (
+  id,
+  empresasId,
+  usuarioId,
+  stockBaseInput,
+  valorBaseInput,
+  precioReferenciaInput,
+  movimientoCorteInput,
+  motivo,
+) => {
+  if (
+    !numeroValido(stockBaseInput) ||
+    Number(stockBaseInput) < 0 ||
+    Math.abs(Number(stockBaseInput) * 1000 - Math.round(Number(stockBaseInput) * 1000)) > 0.000001
+  ) {
+    throw errorInventario("stock_base debe ser un número no negativo con máximo 3 decimales.");
+  }
+
+  if (
+    !numeroValido(valorBaseInput) ||
+    Number(valorBaseInput) < 0 ||
+    Math.abs(Number(valorBaseInput) * 10000 - Math.round(Number(valorBaseInput) * 10000)) > 0.000001
+  ) {
+    throw errorInventario("valor_base debe ser un número no negativo con máximo 4 decimales.");
+  }
+
+  if (
+    !numeroValido(precioReferenciaInput) ||
+    Number(precioReferenciaInput) <= 0 ||
+    Math.abs(Number(precioReferenciaInput) * 10000 - Math.round(Number(precioReferenciaInput) * 10000)) > 0.000001
+  ) {
+    throw errorInventario("precio_referencia debe ser mayor que cero y tener máximo 4 decimales.");
+  }
+
+  if (!numeroValido(movimientoCorteInput) || !Number.isInteger(Number(movimientoCorteInput)) || Number(movimientoCorteInput) < 0) {
+    throw errorInventario("movimiento_corte_id debe ser un entero no negativo.");
+  }
+
+  if (typeof motivo !== "string" || !motivo.trim() || motivo.trim().length > 180) {
+    throw errorInventario("El motivo de la recuperación es obligatorio y debe tener máximo 180 caracteres.");
+  }
+
+  const stockBase = redondear(Number(stockBaseInput), 3);
+  const valorBase = redondear(Number(valorBaseInput), 4);
+  const precioReferencia = redondear(Number(precioReferenciaInput), 4);
+  const movimientoCorteId = Number(movimientoCorteInput);
+
+  if (stockBase === 0 && valorBase !== 0) {
+    throw errorInventario("Una base con stock cero debe tener valor cero.");
+  }
+
+  if (stockBase > 0 && valorBase <= 0) {
+    throw errorInventario("Una base con existencias debe tener un valor mayor que cero.");
+  }
+
+  if (stockBase > 0 && Math.abs(redondear(valorBase / stockBase, 4) - precioReferencia) > 0.0001) {
+    throw errorInventario("El precio de referencia no coincide con el valor unitario de la base histórica.");
+  }
+
+  if (stockBase > 9999999.999) {
+    throw errorInventario("La cantidad supera el máximo permitido para el stock del insumo.");
+  }
+
+  if (valorBase > 9999999999.9999) {
+    throw errorInventario("El valor supera el máximo permitido para la base del inventario.");
+  }
+
+  if (precioReferencia > 999999.9999) {
+    throw errorInventario("El precio de referencia supera el máximo permitido.");
+  }
+
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`
+      SELECT id FROM insumos
+      WHERE id = ${id} AND empresas_id = ${empresasId}
+      FOR UPDATE
+    `;
+
+    const insumo = await tx.insumos.findFirst({
+      where: { id, empresas_id: empresasId, activo: true },
+    });
+
+    if (!insumo) {
+      throw noEncontrado("Insumo no encontrado.");
+    }
+
+    // Una base completa no se puede sobrescribir con esta operación.
+    // Esto protege las bases que ya fueron verificadas.
+    const tieneBaseCompleta =
+      insumo.stock_base != null && insumo.valor_base != null && insumo.fecha_base != null && insumo.movimiento_base_id != null;
+
+    if (tieneBaseCompleta) {
+      throw errorInventario(
+        "El insumo ya tiene una base histórica completa. Utiliza la conciliación normal para actualizar el inventario.",
+      );
+    }
+
+    // Permite completar una base parcial, como la de Empeya,
+    // pero nunca retroceder respecto a un corte que ya esté registrado.
+    if (insumo.movimiento_base_id != null) {
+      const corteAnterior = Number(insumo.movimiento_base_id);
+
+      if (!Number.isInteger(corteAnterior) || movimientoCorteId < corteAnterior) {
+        throw errorInventario("El corte histórico no puede ser anterior al corte que ya tiene registrado el insumo.");
+      }
+    }
+
+    // Si se proporciona un corte distinto de cero, debe pertenecer
+    // al mismo insumo. No basta con que exista globalmente.
+    if (movimientoCorteId > 0) {
+      const movimientoCorte = await tx.movimientos_insumos.findFirst({
+        where: {
+          id: movimientoCorteId,
+          insumos_id: id,
+        },
+        select: { id: true },
+      });
+
+      if (!movimientoCorte) {
+        throw errorInventario("El movimiento de corte no existe o no pertenece a este insumo.");
+      }
+    }
+
+    const fechaBase = new Date();
+
+    const conciliacion = await tx.conciliaciones_insumos.create({
+      data: {
+        empresas_id: empresasId,
+        insumos_id: id,
+        usuarios_id: usuarioId,
+        stock_anterior: insumo.stock_actual,
+        precio_unidad_anterior: insumo.precio_unidad,
+        estado_costo_anterior: insumo.estado_costo,
+        stock_base_anterior: insumo.stock_base,
+        valor_base_anterior: insumo.valor_base,
+        fecha_base_anterior: insumo.fecha_base,
+        movimiento_base_anterior_id: insumo.movimiento_base_id,
+        stock_conciliado: stockBase,
+        valor_conciliado: valorBase,
+        precio_unidad_conciliado: precioReferencia,
+        movimiento_corte_id: movimientoCorteId,
+        motivo: motivo.trim(),
+        created_at: fechaBase,
+      },
+      include: {
+        usuarios: { select: { id: true, nombre: true } },
+      },
+    });
+
+    await tx.insumos.update({
+      where: { id },
+      data: {
+        stock_actual: stockBase,
+        precio_unidad: precioReferencia,
+        stock_base: stockBase,
+        valor_base: valorBase,
+        fecha_base: fechaBase,
+        movimiento_base_id: movimientoCorteId,
+        estado_costo: "verificado",
+      },
+    });
+
+    // Reconstruye únicamente los movimientos activos posteriores al corte.
+    // Los anulados se excluyen dentro de recalcularInsumo.
+    const insumoRecuperado = await recalcularInsumo(tx, id);
+
+    return {
+      mensaje: "Base histórica recuperada y movimientos posteriores reconstruidos correctamente.",
+      conciliacion,
+      insumo: insumoRecuperado,
+    };
+  });
+};
+
 const listarConciliaciones = async (id, empresasId) => {
   const insumo = await prisma.insumos.findFirst({
     where: { id, empresas_id: empresasId, activo: true },
@@ -345,5 +510,6 @@ export {
   eliminar,
   ajustarInventario,
   conciliarInventario,
+  recuperarBaseHistorica,
   listarConciliaciones,
 };

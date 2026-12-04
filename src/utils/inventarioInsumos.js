@@ -213,7 +213,15 @@ export const recalcularInsumo = async (tx, insumoId) => {
   cantidad = redondear(cantidad, 3);
 
   const costoVerificable = valor !== null;
-  const precioPromedio = costoVerificable ? (cantidad > 0 ? redondear(valor / cantidad, 4) : 0) : null;
+  const precioReferencia = numero(insumo.precio_unidad);
+
+  const precioPromedio = costoVerificable
+    ? cantidad > 0
+      ? redondear(valor / cantidad, 4)
+      : precioReferencia != null && precioReferencia > 0
+        ? redondear(precioReferencia, 4)
+        : 0
+    : null;
 
   return tx.insumos.update({
     where: { id: insumoId },
