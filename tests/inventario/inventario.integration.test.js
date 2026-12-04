@@ -23,6 +23,7 @@ registrarSuiteModulo({
     "POST /api/insumos",
     "PUT /api/insumos/:id",
     "DELETE /api/insumos/:id",
+    "POST /api/insumos/:id/recuperacion-historica",
   ],
   ejecutar: async ({ t, entorno, request, prisma, assertHttp, testConDiagnostico }) => {
     const { admin, employee } = entorno.users;
@@ -34,6 +35,8 @@ registrarSuiteModulo({
     let insumoId;
     let productoAjenoId;
     let insumoAjenoId;
+    let insumoRecuperacionId;
+    let insumoCeroId;
 
     await testConDiagnostico(t, "Preparar empresa secundaria y comprobar aislamiento de inventario", async () => {
       const crearEmpresa = await request("POST", "/api/superadmin/empresas", {
@@ -198,6 +201,159 @@ registrarSuiteModulo({
         body: { stock_real: 9, motivo: "Ajuste controlado de suite" },
       });
       assertHttp(ajuste, 200, "POST /api/insumos/:id/ajuste");
+
+      await testConDiagnostico(tInsumos, "Recuperación histórica: reconstruye movimientos y conserva precio con stock cero", async () => {
+        const crearInsumoRecuperacion = await request("POST", "/api/insumos", {
+          routeKey: "/api/insumos",
+          token: adminToken,
+          body: {
+            nombre: `Insumo Recuperación ${entorno.runId}`,
+            unidad_medida: "kg",
+            stock_actual: 0,
+            stock_minimo: 0,
+            precio_unidad: 10,
+          },
+        });
+
+        assertHttp(crearInsumoRecuperacion, 201, "Crear insumo para recuperación");
+
+        insumoRecuperacionId = crearInsumoRecuperacion.json?.data?.id;
+        assert.ok(insumoRecuperacionId);
+
+        // Simula un insumo heredado sin base histórica confiable.
+        await prisma.insumos.update({
+          where: { id: insumoRecuperacionId },
+          data: {
+            estado_costo: null,
+            stock_base: null,
+            valor_base: null,
+            fecha_base: null,
+            movimiento_base_id: null,
+          },
+        });
+
+        // Movimiento activo posterior al corte: debe sumarse a la base.
+        await prisma.movimientos_insumos.create({
+          data: {
+            insumos_id: insumoRecuperacionId,
+            tipo: "entrada",
+            cantidad: 2,
+            costo_total: 20,
+            anulado: false,
+            usuarios_id: admin.id,
+          },
+        });
+
+        // Movimiento anulado posterior al corte: no debe modificar el inventario.
+        await prisma.movimientos_insumos.create({
+          data: {
+            insumos_id: insumoRecuperacionId,
+            tipo: "entrada",
+            cantidad: 99,
+            costo_total: 990,
+            anulado: true,
+            usuarios_id: admin.id,
+          },
+        });
+
+        const datosRecuperacion = {
+          stock_base: 10,
+          valor_base: 100,
+          precio_referencia: 10,
+          movimiento_corte_id: 0,
+          motivo: "Recuperación histórica controlada de la suite",
+        };
+
+        const recuperacionEmpleado = await request("POST", `/api/insumos/${insumoRecuperacionId}/recuperacion-historica`, {
+          routeKey: "/api/insumos/:id/recuperacion-historica",
+          token: employeeToken,
+          body: datosRecuperacion,
+        });
+
+        assertHttp(recuperacionEmpleado, 403, "Bloquear recuperación para empleado");
+
+        const recuperacion = await request("POST", `/api/insumos/${insumoRecuperacionId}/recuperacion-historica`, {
+          routeKey: "/api/insumos/:id/recuperacion-historica",
+          token: adminToken,
+          body: datosRecuperacion,
+        });
+
+        assertHttp(recuperacion, 201, "Recuperar base histórica del insumo");
+
+        const recuperado = await prisma.insumos.findUnique({
+          where: { id: insumoRecuperacionId },
+        });
+
+        // Base 10 + entrada activa 2 = 12.
+        // La entrada anulada de 99 no debe incluirse.
+        assert.equal(Number(recuperado.stock_actual), 12);
+        assert.equal(Number(recuperado.precio_unidad), 10);
+        assert.equal(Number(recuperado.stock_base), 10);
+        assert.equal(Number(recuperado.valor_base), 100);
+        assert.equal(Number(recuperado.movimiento_base_id), 0);
+        assert.equal(recuperado.estado_costo, "historico_calculado");
+
+        // No debe permitir reemplazar una base que ya quedó completa.
+        const segundaRecuperacion = await request("POST", `/api/insumos/${insumoRecuperacionId}/recuperacion-historica`, {
+          routeKey: "/api/insumos/:id/recuperacion-historica",
+          token: adminToken,
+          body: datosRecuperacion,
+        });
+
+        assertHttp(segundaRecuperacion, 400, "Impedir sobrescritura de base histórica completa");
+
+        // Segundo caso: stock cero, valor cero y precio de referencia positivo.
+        const crearInsumoCero = await request("POST", "/api/insumos", {
+          routeKey: "/api/insumos",
+          token: adminToken,
+          body: {
+            nombre: `Insumo Cero ${entorno.runId}`,
+            unidad_medida: "unidad",
+            stock_actual: 0,
+            stock_minimo: 0,
+            precio_unidad: 7,
+          },
+        });
+
+        assertHttp(crearInsumoCero, 201, "Crear insumo con stock cero");
+
+        insumoCeroId = crearInsumoCero.json?.data?.id;
+        assert.ok(insumoCeroId);
+
+        await prisma.insumos.update({
+          where: { id: insumoCeroId },
+          data: {
+            estado_costo: null,
+            stock_base: null,
+            valor_base: null,
+            fecha_base: null,
+            movimiento_base_id: null,
+          },
+        });
+
+        const recuperacionCero = await request("POST", `/api/insumos/${insumoCeroId}/recuperacion-historica`, {
+          routeKey: "/api/insumos/:id/recuperacion-historica",
+          token: adminToken,
+          body: {
+            stock_base: 0,
+            valor_base: 0,
+            precio_referencia: 7,
+            movimiento_corte_id: 0,
+            motivo: "Verificar conservación del precio con stock cero",
+          },
+        });
+
+        assertHttp(recuperacionCero, 201, "Recuperar base con stock cero");
+
+        const recuperadoCero = await prisma.insumos.findUnique({
+          where: { id: insumoCeroId },
+        });
+
+        assert.equal(Number(recuperadoCero.stock_actual), 0);
+        assert.equal(Number(recuperadoCero.valor_base), 0);
+        assert.equal(Number(recuperadoCero.precio_unidad), 7);
+        assert.equal(recuperadoCero.estado_costo, "verificado");
+      });
 
       const conciliacion = await request("POST", `/api/insumos/${insumoId}/conciliacion`, {
         routeKey: "/api/insumos/:id/conciliacion",
@@ -422,6 +578,22 @@ registrarSuiteModulo({
         token: adminToken,
       });
       assertHttp(eliminarProducto, 200, "DELETE /api/productos/:id");
+
+      if (insumoCeroId) {
+        const eliminarInsumoCero = await request("DELETE", `/api/insumos/${insumoCeroId}`, {
+          routeKey: "/api/insumos/:id",
+          token: adminToken,
+        });
+        assertHttp(eliminarInsumoCero, 200, "Eliminar insumo de stock cero");
+      }
+
+      if (insumoRecuperacionId) {
+        const eliminarInsumoRecuperacion = await request("DELETE", `/api/insumos/${insumoRecuperacionId}`, {
+          routeKey: "/api/insumos/:id",
+          token: adminToken,
+        });
+        assertHttp(eliminarInsumoRecuperacion, 200, "Eliminar insumo de recuperación");
+      }
 
       const eliminarInsumo = await request("DELETE", `/api/insumos/${insumoId}`, {
         routeKey: "/api/insumos/:id",

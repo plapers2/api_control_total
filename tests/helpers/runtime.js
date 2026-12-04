@@ -18,7 +18,6 @@ export const FECHA_COLOMBIA = new Intl.DateTimeFormat("en-CA", {
 
 export const PERIODO_COLOMBIA = FECHA_COLOMBIA.slice(0, 7);
 
-
 let faseActivaSuite = {
   nombre: "Inicializando suite",
   iniciadaEn: Date.now(),
@@ -55,10 +54,21 @@ export function obtenerDiagnosticoSuite() {
 }
 
 const METODOS_PRISMA_OBSERVADOS = new Set([
-  "findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow",
-  "findMany", "count", "aggregate", "groupBy",
-  "create", "createMany", "update", "updateMany", "upsert",
-  "delete", "deleteMany",
+  "findUnique",
+  "findUniqueOrThrow",
+  "findFirst",
+  "findFirstOrThrow",
+  "findMany",
+  "count",
+  "aggregate",
+  "groupBy",
+  "create",
+  "createMany",
+  "update",
+  "updateMany",
+  "upsert",
+  "delete",
+  "deleteMany",
 ]);
 
 /**
@@ -73,12 +83,7 @@ export function instrumentarPrismaParaSuite(cliente) {
     get(target, propiedad) {
       const delegado = Reflect.get(target, propiedad, target);
 
-      if (
-        typeof propiedad === "string" &&
-        !propiedad.startsWith("$") &&
-        delegado &&
-        typeof delegado === "object"
-      ) {
+      if (typeof propiedad === "string" && !propiedad.startsWith("$") && delegado && typeof delegado === "object") {
         if (!proxiesDelegados.has(delegado)) {
           const proxyDelegado = new Proxy(delegado, {
             get(modelo, metodo) {
@@ -106,26 +111,28 @@ export function instrumentarPrismaParaSuite(cliente) {
                   throw error;
                 }
 
-                return Promise.resolve(resultado).then(
-                  (valor) => {
-                    ultimaOperacionPrisma = {
-                      nombre,
-                      resultado: "completada",
-                      duracionMs: Date.now() - iniciadaEn,
-                      finalizadaEn: Date.now(),
-                    };
-                    return valor;
-                  },
-                  (error) => {
-                    ultimaOperacionPrisma = {
-                      nombre,
-                      resultado: `ERROR ${error.message}`,
-                      duracionMs: Date.now() - iniciadaEn,
-                      finalizadaEn: Date.now(),
-                    };
-                    throw error;
-                  },
-                ).finally(() => operacionesPrismaActivas.delete(id));
+                return Promise.resolve(resultado)
+                  .then(
+                    (valor) => {
+                      ultimaOperacionPrisma = {
+                        nombre,
+                        resultado: "completada",
+                        duracionMs: Date.now() - iniciadaEn,
+                        finalizadaEn: Date.now(),
+                      };
+                      return valor;
+                    },
+                    (error) => {
+                      ultimaOperacionPrisma = {
+                        nombre,
+                        resultado: `ERROR ${error.message}`,
+                        duracionMs: Date.now() - iniciadaEn,
+                        finalizadaEn: Date.now(),
+                      };
+                      throw error;
+                    },
+                  )
+                  .finally(() => operacionesPrismaActivas.delete(id));
               };
             },
           });
@@ -186,6 +193,7 @@ export const EXPECTED_ENDPOINTS = [
   "GET /api/insumos",
   "POST /api/insumos/:id/ajuste",
   "POST /api/insumos/:id/conciliacion",
+  "POST /api/insumos/:id/recuperacion-historica",
   "GET /api/insumos/:id/conciliaciones",
   "GET /api/insumos/:id",
   "POST /api/insumos",
@@ -246,7 +254,7 @@ async function obtenerPuertoLibre() {
     server.once("error", reject);
   });
   const { port } = server.address();
-  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   return port;
 }
 
@@ -265,11 +273,17 @@ async function iniciarServidor(empresasId) {
 
   let output = "";
   let spawnError = null;
-  child.on("error", (error) => { spawnError = error; });
+  child.on("error", (error) => {
+    spawnError = error;
+  });
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => { output += chunk; });
-  child.stderr.on("data", (chunk) => { output += chunk; });
+  child.stdout.on("data", (chunk) => {
+    output += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    output += chunk;
+  });
 
   const baseUrl = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + 25_000;
@@ -304,10 +318,11 @@ export async function detenerServidor(server) {
   const child = server.child;
   if (child.exitCode !== null || child.signalCode !== null) return;
 
-  const esperarSalida = () => new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) return resolve();
-    child.once("exit", resolve);
-  });
+  const esperarSalida = () =>
+    new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      child.once("exit", resolve);
+    });
 
   child.kill("SIGTERM");
   await Promise.race([esperarSalida(), delay(5000)]);
@@ -332,11 +347,7 @@ async function crearUsuario({ nombre, email, passwordHash, esSuperadmin = false,
 }
 
 export async function crearEntornoPruebas() {
-  assert.notEqual(
-    process.env.NODE_ENV?.trim().toLowerCase(),
-    "production",
-    "La suite se niega a ejecutarse con NODE_ENV=production.",
-  );
+  assert.notEqual(process.env.NODE_ENV?.trim().toLowerCase(), "production", "La suite se niega a ejecutarse con NODE_ENV=production.");
   assert.ok(process.env.DB_NAME?.trim(), "Falta DB_NAME en .env.");
   assert.ok(process.env.JWT_SECRET?.trim(), "Falta JWT_SECRET en .env.");
 
@@ -375,10 +386,28 @@ export async function crearEntornoPruebas() {
 
     const [admin, employee, pending, candidate, superadmin] = await Promise.all([
       crearUsuario({ nombre: `Suite Admin ${runId}`, email: `${emailPrefix}admin@invalid.test`, passwordHash }),
-      crearUsuario({ nombre: `Suite Employee ${runId}`, email: `${emailPrefix}employee@invalid.test`, passwordHash: await bcrypt.hash(passwordEmployee, 10) }),
-      crearUsuario({ nombre: `Suite Pending ${runId}`, email: `${emailPrefix}pending@invalid.test`, passwordHash: await bcrypt.hash(passwordPending, 10), debeCambiarPassword: true }),
-      crearUsuario({ nombre: `Suite Candidate ${runId}`, email: `${emailPrefix}candidate@invalid.test`, passwordHash: await bcrypt.hash(passwordCandidate, 10) }),
-      crearUsuario({ nombre: `Suite Superadmin ${runId}`, email: `${emailPrefix}superadmin@invalid.test`, passwordHash: await bcrypt.hash(passwordSuperadmin, 10), esSuperadmin: true }),
+      crearUsuario({
+        nombre: `Suite Employee ${runId}`,
+        email: `${emailPrefix}employee@invalid.test`,
+        passwordHash: await bcrypt.hash(passwordEmployee, 10),
+      }),
+      crearUsuario({
+        nombre: `Suite Pending ${runId}`,
+        email: `${emailPrefix}pending@invalid.test`,
+        passwordHash: await bcrypt.hash(passwordPending, 10),
+        debeCambiarPassword: true,
+      }),
+      crearUsuario({
+        nombre: `Suite Candidate ${runId}`,
+        email: `${emailPrefix}candidate@invalid.test`,
+        passwordHash: await bcrypt.hash(passwordCandidate, 10),
+      }),
+      crearUsuario({
+        nombre: `Suite Superadmin ${runId}`,
+        email: `${emailPrefix}superadmin@invalid.test`,
+        passwordHash: await bcrypt.hash(passwordSuperadmin, 10),
+        esSuperadmin: true,
+      }),
     ]);
     await prisma.usuarios_empresas.createMany({
       data: [
@@ -387,11 +416,8 @@ export async function crearEntornoPruebas() {
       ],
     });
 
-    const token = (id, empresasId) => jwt.sign(
-      empresasId ? { id, empresas_id: empresasId } : { id },
-      process.env.JWT_SECRET,
-      { expiresIn: "1h" },
-    );
+    const token = (id, empresasId) =>
+      jwt.sign(empresasId ? { id, empresas_id: empresasId } : { id }, process.env.JWT_SECRET, { expiresIn: "1h" });
 
     const tokens = {
       admin: token(admin.id, company.id),
@@ -410,12 +436,22 @@ export async function crearEntornoPruebas() {
       emailPrefix,
       company,
       users: { admin, employee, pending, candidate, superadmin },
-      passwords: { admin: passwordAdmin, employee: passwordEmployee, pending: passwordPending, candidate: passwordCandidate, superadmin: passwordSuperadmin },
+      passwords: {
+        admin: passwordAdmin,
+        employee: passwordEmployee,
+        pending: passwordPending,
+        candidate: passwordCandidate,
+        superadmin: passwordSuperadmin,
+      },
       tokens,
       server,
       extraCompanyIds,
-      get productImageUrl() { return productImageUrl; },
-      set productImageUrl(value) { productImageUrl = value; },
+      get productImageUrl() {
+        return productImageUrl;
+      },
+      set productImageUrl(value) {
+        productImageUrl = value;
+      },
     };
   } catch (error) {
     await detenerServidor(server);
@@ -437,9 +473,7 @@ export async function crearEntornoPruebas() {
 export function crearClienteApi(entorno, cobertura) {
   return async function request(method, pathName, options = {}) {
     const { token, body, form, routeKey } = options;
-    const timeoutMs = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0
-      ? options.timeoutMs
-      : 15_000;
+    const timeoutMs = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 15_000;
     const methodUpper = method.toUpperCase();
     if (routeKey) cobertura.add(`${methodUpper} ${routeKey}`);
 
@@ -479,8 +513,11 @@ export function crearClienteApi(entorno, cobertura) {
       const raw = await response.text();
       let json = null;
       if (raw) {
-        try { json = JSON.parse(raw); }
-        catch { json = { raw }; }
+        try {
+          json = JSON.parse(raw);
+        } catch {
+          json = { raw };
+        }
       }
 
       ultimaPeticionHttp = {
@@ -490,7 +527,8 @@ export function crearClienteApi(entorno, cobertura) {
         finalizadaEn: Date.now(),
         duracionMs: Date.now() - startedAt,
       };
-      if (trace) process.stderr.write(`[suite-http] FIN ${methodUpper} ${pathName} HTTP ${response.status} en ${Date.now() - startedAt} ms\n`);
+      if (trace)
+        process.stderr.write(`[suite-http] FIN ${methodUpper} ${pathName} HTTP ${response.status} en ${Date.now() - startedAt} ms\n`);
       return { status: response.status, headers: response.headers, json };
     } catch (error) {
       ultimaPeticionHttp = {
@@ -502,12 +540,10 @@ export function crearClienteApi(entorno, cobertura) {
       };
       if (trace) process.stderr.write(`[suite-http] ERROR ${methodUpper} ${pathName} en ${Date.now() - startedAt} ms: ${error.message}\n`);
       const logs = entorno.server?.getOutput?.() ?? "";
-      const causa = controller.signal.aborted
-        ? `superó el límite de ${timeoutMs} ms`
-        : error.message;
+      const causa = controller.signal.aborted ? `superó el límite de ${timeoutMs} ms` : error.message;
       throw new Error(
         `${methodUpper} ${pathName} no completó la petición: ${causa}.\n` +
-        `Últimos registros de la API de pruebas:\n${logs.slice(-6000) || "(sin salida capturada)"}`,
+          `Últimos registros de la API de pruebas:\n${logs.slice(-6000) || "(sin salida capturada)"}`,
         { cause: error },
       );
     } finally {
@@ -524,10 +560,7 @@ async function limpiarEmpresaTemporal(companyId, runId) {
   });
   if (!empresa) return;
 
-  const nombresPermitidos = [
-    `__API_TEST_${runId}__`,
-    `__API_TEST_SECUNDARIA_${runId}__`,
-  ];
+  const nombresPermitidos = [`__API_TEST_${runId}__`, `__API_TEST_SECUNDARIA_${runId}__`];
   assert.ok(
     nombresPermitidos.includes(empresa.nombre),
     `Limpieza cancelada: la empresa ${companyId} no pertenece a esta ejecución temporal.`,
@@ -626,9 +659,7 @@ export async function limpiarEntornoPruebas(entorno) {
     try {
       const companyIds = [...entorno.extraCompanyIds, entorno.company?.id].filter(Boolean);
       const [empresasRestantes, usuariosRestantes] = await Promise.all([
-        companyIds.length
-          ? prisma.empresas.count({ where: { id: { in: companyIds } } })
-          : Promise.resolve(0),
+        companyIds.length ? prisma.empresas.count({ where: { id: { in: companyIds } } }) : Promise.resolve(0),
         prisma.usuarios.count({ where: { email: { startsWith: entorno.emailPrefix } } }),
       ]);
 
