@@ -110,7 +110,7 @@ model movimientos_insumos {
   lotes_produccion lotes_produccion?           @relation(fields: [lotes_produccion_id], references: [id], map: "movimientos_insumos_ibfk_4")
   compra_item      compras_insumos_items?      @relation(fields: [compra_item_id], references: [id], onDelete: Restrict)
 
-  @@index([insumos_id, id], map: "fk_movinsumos_insumo")
+  @@index([insumos_id], map: "fk_movinsumos_insumo")
   @@index([lotes_produccion_id], map: "fk_movinsumos_lote")
   @@index([edicion_id], map: "idx_movinsumos_edicion")
 }
