@@ -32,7 +32,19 @@ router.get("/:id", async (req, res, next) => {
 
 router.post("/", async (req, res, next) => {
   try {
-    const { fecha, canal, valor_domicilio, notas, clientes_id, items, credito, abono_inicial, saldo_usado } = req.body;
+    const {
+      fecha,
+      canal,
+      valor_domicilio,
+      notas,
+      clientes_id,
+      items,
+      credito,
+      abono_inicial,
+      saldo_usado,
+      monto_recibido,
+      guardar_excedente,
+    } = req.body;
     if (!fecha || !Array.isArray(items) || !items.length) return badRequest(res, "fecha e items son requeridos.");
     if (credito && !clientes_id) return badRequest(res, "Para ventas a crédito debes asignar un cliente.");
 
@@ -46,6 +58,8 @@ router.post("/", async (req, res, next) => {
       credito,
       abono_inicial,
       saldo_usado,
+      monto_recibido,
+      guardar_excedente,
     });
     return created(res, venta);
   } catch (err) {

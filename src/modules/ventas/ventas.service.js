@@ -288,6 +288,8 @@ const crear = async (
     credito: creditoEntrada,
     abono_inicial,
     saldo_usado,
+    monto_recibido,
+    guardar_excedente: guardarExcedenteEntrada,
   },
 ) => {
   const esConsumo = canal === CONSUMO;
@@ -320,7 +322,41 @@ const crear = async (
     const usado = resolverSaldoUsado(saldo_usado, clientes_id, total);
     const restante = total - usado;
     const esCredito = !!credito;
-    const montoAbono = esCredito ? Math.min(Number(abono_inicial || 0), restante) : restante;
+
+    const recibidoEntrada =
+      monto_recibido === undefined || monto_recibido === null || monto_recibido === "" ? null : Number(monto_recibido);
+
+    if (recibidoEntrada !== null && (!Number.isFinite(recibidoEntrada) || recibidoEntrada < 0)) {
+      throw badRequest("El dinero recibido debe ser un número válido, no negativo.");
+    }
+
+    const deseaGuardarExcedente = guardarExcedenteEntrada === true;
+
+    let montoAbono;
+    let excedente = 0;
+    let excedenteAGuardar = 0;
+
+    if (esCredito) {
+      montoAbono = Math.min(Number(abono_inicial || 0), restante);
+    } else {
+      const dineroRecibido = recibidoEntrada ?? restante;
+
+      if (centavos(dineroRecibido) < centavos(restante)) {
+        throw badRequest(
+          "El dinero recibido es inferior al valor pendiente. Registra la venta a crédito si deseas dejar un saldo por pagar.",
+        );
+      }
+
+      excedente = Math.max(0, centavos(dineroRecibido) - centavos(restante)) / 100;
+
+      if (excedente > 0 && deseaGuardarExcedente && !clientes_id) {
+        throw badRequest("Debes asignar un cliente para guardar el excedente como saldo a favor.");
+      }
+
+      excedenteAGuardar = deseaGuardarExcedente ? excedente : 0;
+      montoAbono = restante;
+    }
+
     const pagadoTotal = usado + montoAbono;
     const estadoPago = centavos(pagadoTotal) >= centavos(total) ? "pagada" : pagadoTotal > 0 ? "parcial" : "pendiente";
 
@@ -396,6 +432,37 @@ const crear = async (
         fecha: fechaColombiaToUTC(fecha),
       });
     }
+    // El excedente se convierte en saldo a favor, no en ingreso por venta.
+    if (excedenteAGuardar > 0) {
+      const fechaExcedente = fechaColombiaToUTC(fecha);
+
+      await moverSaldo(tx, {
+        empresasId,
+        clientesId: clientes_id,
+        usuariosId,
+        ventasId: venta.id,
+        tipo: "deposito",
+        monto: excedenteAGuardar,
+        nota: `Excedente de pago de venta #${venta.id}`,
+        fecha: fechaExcedente,
+      });
+
+      // Se registra el dinero recibido en Caja, separado del ingreso de la venta.
+      await tx.movimientos_caja.create({
+        data: {
+          empresas_id: empresasId,
+          usuarios_id: usuariosId,
+          ventas_id: venta.id,
+          clientes_id,
+          tipo: "ingreso",
+          categoria: "otro",
+          monto: excedente,
+          descripcion: `Saldo a favor generado por excedente de venta #${venta.id}`,
+          fecha: fechaExcedente,
+        },
+      });
+    }
+
     if (montoAbono > 0 && ((esCredito && estadoPago !== "pagada") || usado > 0)) {
       await tx.pagos_venta.create({
         data: {
@@ -676,6 +743,26 @@ const anular = async (id, empresasId, usuariosId, motivo) => {
         tipo: "reintegro",
         monto: devolver / 100,
         nota: `Venta #${id} anulada`,
+        fecha: new Date(),
+      });
+    }
+
+    // Retirar el saldo a favor que se creó exclusivamente por el excedente de esta venta.
+    const depositosGenerados = await tx.saldos_cliente.findMany({
+      where: { ventas_id: id, tipo: "deposito" },
+    });
+
+    const excedenteGenerado = depositosGenerados.reduce((s, movimiento) => s + centavos(movimiento.monto), 0);
+
+    if (excedenteGenerado > 0 && venta.clientes_id) {
+      await moverSaldo(tx, {
+        empresasId,
+        clientesId: venta.clientes_id,
+        usuariosId,
+        ventasId: id,
+        tipo: "devolucion",
+        monto: excedenteGenerado / 100,
+        nota: `Retiro de excedente por anulación de venta #${id}`,
         fecha: new Date(),
       });
     }
